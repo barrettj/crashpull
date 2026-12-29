@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/crashpull/schemas/result.v1.json",
+  "title": "crashpull CLI JSON result v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "command",
+    "status",
+    "error_code",
+    "retryable",
+    "next_action",
+    "apps",
+    "coverage",
+    "symbolication",
+    "manifest_path"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "command": {
+      "type": "string",
+      "enum": ["init", "doctor", "fetch", "list", "symbolicate"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "ok_empty", "partial", "error"]
+    },
+    "error_code": {
+      "type": ["string", "null"],
+      "enum": [
+        null,
+        "ok",
+        "ok_empty",
+        "partial",
+        "config_invalid",
+        "auth_required",
+        "permission_denied",
+        "deferred_environment",
+        "source_unavailable",
+        "symbolication_incomplete",
+        "timeout"
+      ]
+    },
+    "retryable": { "type": "boolean" },
+    "next_action": { "type": ["string", "null"] },
+    "retry_after_seconds": { "type": ["integer", "null"], "minimum": 0 },
+    "apps": { "type": "array" },
+    "coverage": { "type": ["object", "null"] },
+    "symbolication": { "type": ["object", "null"] },
+    "manifest_path": { "type": ["string", "null"] },
+    "message": { "type": ["string", "null"] },
+    "details": { "type": ["object", "null"] }
+  }
+}

@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/crashpull/schemas/config.v1.json",
+  "title": "crashpull configuration v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "apps"],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "output_dir": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": ["organizer-cache", "asc-testflight"]
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeframe": { "$ref": "#/$defs/timeframe" },
+        "versions": { "$ref": "#/$defs/versions" },
+        "builds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "channels": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["appstore", "testflight"] }
+        },
+        "dsym_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "include_tester_pii": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_reports_per_app": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "max_bytes_per_report": {
+          "type": "integer",
+          "minimum": 1024
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "apps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "bundle_id", "platform"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+          },
+          "bundle_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+          },
+          "platform": {
+            "type": "string",
+            "enum": ["iOS", "macOS", "tvOS", "visionOS", "watchOS"]
+          },
+          "asc_app_id": {
+            "type": ["string", "null"]
+          },
+          "versions": { "$ref": "#/$defs/versions" },
+          "builds": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "channels": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["appstore", "testflight"] }
+          },
+          "timeframe": { "$ref": "#/$defs/timeframe" },
+          "dsym_paths": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "timeframe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "last": { "type": "string", "pattern": "^[0-9]+[hdw]$" },
+        "since": { "type": "string" },
+        "until": { "type": "string" }
+      }
+    },
+    "versions": {
+      "oneOf": [
+        { "type": "string", "enum": ["all", "latest-major"] },
+        { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      ]
+    }
+  }
+}

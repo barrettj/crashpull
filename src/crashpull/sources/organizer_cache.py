@@ -1,0 +1,297 @@
+"""Xcode Organizer local cache reader (organizer-cache)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from crashpull.config import build_matches, parse_iso_datetime, version_matches
+from crashpull.exit_codes import CrashpullError, ExitCode
+from crashpull.models import AppConfig, CrashpullConfig, FetchedReport, SourceFetchResult
+from crashpull.parser import parse_crash_content
+
+APPLE_COCOA_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
+ORGANIZER_TEAM_VERIFICATION = "unverified_not_exposed_in_organizer_ui"
+ORGANIZER_KNOWN_EXCLUSIONS = [
+    "Devices whose users did not opt in to sharing crash diagnostics with developers.",
+    "Organizer crash service exclusions (jetsam memory limits, watchdogs, thermal events, invalid-signature terminations).",
+    "Xcode Organizer cache is read-only; freshness reflects the last time Xcode Organizer synced.",
+]
+
+
+def default_organizer_root() -> Path:
+    override = os.environ.get("CRASHPULL_ORGANIZER_ROOT")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / "Library" / "Developer" / "Xcode" / "Products"
+
+
+def _parse_refresh_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        # Apple plists/JSON sometimes serialize CFAbsoluteTime (seconds since 2001-01-01)
+        if value < 1_200_000_000:
+            dt = APPLE_COCOA_EPOCH + timedelta(seconds=float(value))
+        else:
+            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        return dt.isoformat().replace("+00:00", "Z")
+    if isinstance(value, str) and value.strip():
+        try:
+            return parse_iso_datetime(value).isoformat().replace("+00:00", "Z")
+        except CrashpullError:
+            return value.strip()
+    return None
+
+
+def _safe_bundle_crashes_dir(root: Path, bundle_id: str) -> Path:
+    if not bundle_id or bundle_id in (".", "..") or "/" in bundle_id or "\\" in bundle_id:
+        raise CrashpullError(ExitCode.CONFIG_INVALID, f"Unsafe bundle_id for Organizer cache lookup: {bundle_id!r}")
+    return root / bundle_id / "Crashes"
+
+
+def inspect_organizer_cache(bundle_id: str, *, organizer_root: Path | None = None) -> dict[str, Any]:
+    root = organizer_root or default_organizer_root()
+    crashes_dir = _safe_bundle_crashes_dir(root, bundle_id)
+    info: dict[str, Any] = {
+        "bundle_id": bundle_id,
+        "crashes_dir": str(crashes_dir),
+        "present": False,
+        "readable": False,
+        "refresh_date": None,
+        "point_count": 0,
+        "team_verification": ORGANIZER_TEAM_VERIFICATION,
+    }
+    if not crashes_dir.exists():
+        return info
+    info["present"] = True
+    try:
+        os.listdir(crashes_dir)
+        info["readable"] = True
+    except PermissionError:
+        return info
+
+    listable = crashes_dir / "ListablePoints.json"
+    if listable.is_file():
+        try:
+            payload = json.loads(listable.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                info["refresh_date"] = _parse_refresh_date(
+                    payload.get("refreshDate") or payload.get("lastRefreshDate")
+                )
+        except Exception:
+            pass
+
+    points_dir = crashes_dir / "Points"
+    if points_dir.is_dir():
+        try:
+            info["point_count"] = sum(1 for p in points_dir.iterdir() if p.name.endswith(".xccrashpoint"))
+        except PermissionError:
+            info["readable"] = False
+    return info
+
+
+def _normalize_channel(raw: Any) -> str:
+    text = str(raw or "").lower()
+    if "beta" in text or "testflight" in text:
+        return "testflight"
+    return "appstore"
+
+
+def _read_json_if_exists(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+class OrganizerCacheAdapter:
+    name = "organizer-cache"
+
+    def __init__(self, organizer_root: Path | None = None) -> None:
+        self.organizer_root = organizer_root
+
+    def fetch(
+        self,
+        app: AppConfig,
+        config: CrashpullConfig,
+        *,
+        since: datetime | None,
+        until: datetime | None,
+        deadline: float | None = None,
+    ) -> SourceFetchResult:
+        root = self.organizer_root or default_organizer_root()
+        crashes_dir = _safe_bundle_crashes_dir(root, app.bundle_id)
+        if not crashes_dir.exists():
+            raise CrashpullError(
+                ExitCode.SOURCE_UNAVAILABLE,
+                f"Xcode Organizer cache not found for {app.bundle_id}: {crashes_dir}",
+                next_action="Open Xcode Organizer Crashes for this app to populate the local cache, or pass --organizer-root.",
+            )
+        try:
+            os.listdir(crashes_dir)
+        except PermissionError as exc:
+            raise CrashpullError(
+                ExitCode.PERMISSION_DENIED,
+                f"Permission denied reading Organizer cache: {crashes_dir}",
+                next_action="Grant read permission to the Organizer cache directory.",
+            ) from exc
+
+        status = inspect_organizer_cache(app.bundle_id, organizer_root=root)
+        points_dir = crashes_dir / "Points"
+        result = SourceFetchResult(
+            source=self.name,
+            app_id=app.id,
+            freshness=status["refresh_date"],
+            window_exposed="last14Days / last365Days (Xcode Organizer cache)",
+            channels_covered=list(app.channels),
+            team_verification=ORGANIZER_TEAM_VERIFICATION,
+            known_exclusions=list(ORGANIZER_KNOWN_EXCLUSIONS),
+        )
+
+        if not points_dir.is_dir():
+            return result
+
+        # First pass: collect candidate reports before applying latest-major version filtering.
+        candidates: list[FetchedReport] = []
+        try:
+            point_dirs = sorted(p for p in points_dir.iterdir() if p.name.endswith(".xccrashpoint"))
+        except PermissionError as exc:
+            raise CrashpullError(
+                ExitCode.PERMISSION_DENIED,
+                f"Permission denied listing crash points in {points_dir}",
+            ) from exc
+
+        for point_dir in point_dirs:
+            if deadline is not None and time.monotonic() > deadline:
+                raise CrashpullError(
+                    ExitCode.TIMEOUT,
+                    "Timed out while reading Xcode Organizer cache.",
+                    retryable=True,
+                    next_action="Increase limits.timeout_seconds or narrow app/version filters.",
+                )
+            point_info = _read_json_if_exists(point_dir / "PointInfo.json")
+            dist_info = _read_json_if_exists(point_dir / "DistributionInfo.json")
+            channel = _normalize_channel(
+                dist_info.get("distribution")
+                or dist_info.get("channel")
+                or point_info.get("distribution")
+                or ("testflight" if dist_info.get("isBeta") else "appstore")
+            )
+            if channel not in app.channels:
+                continue
+
+            log_files: dict[str, Path] = {}
+            for subdir_name in ("Logs", "LocallySymbolicated"):
+                sub = point_dir / subdir_name
+                if not sub.is_dir():
+                    continue
+                try:
+                    entries = sorted(sub.iterdir())
+                except PermissionError as exc:
+                    raise CrashpullError(
+                        ExitCode.PERMISSION_DENIED,
+                        f"Permission denied listing {sub}",
+                        next_action="Grant read permission to the Organizer crash point directory.",
+                    ) from exc
+                for candidate in entries:
+                    if candidate.is_file() and candidate.suffix.lower() in (".crash", ".ips"):
+                        log_files[candidate.stem] = candidate
+
+            for log_path in log_files.values():
+                if deadline is not None and time.monotonic() > deadline:
+                    raise CrashpullError(
+                        ExitCode.TIMEOUT,
+                        "Timed out while parsing crash logs.",
+                        retryable=True,
+                    )
+                try:
+                    raw_bytes = log_path.read_bytes()
+                except PermissionError as exc:
+                    raise CrashpullError(
+                        ExitCode.PERMISSION_DENIED,
+                        f"Permission denied reading {log_path}",
+                    ) from exc
+
+                if len(raw_bytes) > config.limits.max_bytes_per_report:
+                    result.warnings.append(
+                        f"Skipped {log_path.name}: exceeds max_bytes_per_report ({len(raw_bytes)} bytes)."
+                    )
+                    continue
+
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+                fmt_hint = "ips" if log_path.suffix.lower() == ".ips" else "crash"
+                parsed = parse_crash_content(raw_text, format_hint=fmt_hint)
+
+                version = (
+                    parsed.version
+                    or str(dist_info.get("version") or point_info.get("version") or "unknown")
+                )
+                build = (
+                    parsed.build
+                    or str(dist_info.get("build") or point_info.get("build") or "unknown")
+                )
+                incident_id = (
+                    parsed.incident_id
+                    or log_path.stem
+                    or hashlib.sha256(raw_bytes).hexdigest()[:12]
+                )
+
+                if not (parsed.date_unparsed or parsed.crash_date is None):
+                    if since is not None and parsed.crash_date < since:
+                        continue
+                    if until is not None and parsed.crash_date > until:
+                        continue
+
+                candidates.append(
+                    FetchedReport(
+                        app_id=app.id,
+                        bundle_id=app.bundle_id,
+                        platform=app.platform,
+                        source=self.name,
+                        channel=channel,
+                        incident_id=incident_id,
+                        version=version,
+                        build=build,
+                        crash_date=parsed.crash_date,
+                        date_unparsed=parsed.date_unparsed,
+                        report_format=parsed.report_format,
+                        raw_content=raw_text,
+                        os_version=parsed.os_version,
+                        exception_type=parsed.exception_type,
+                        crash_shape=parsed.crash_shape,
+                        source_metadata={
+                            "point_name": point_dir.name,
+                            "origin_file": log_path.name,
+                            "team_verification": ORGANIZER_TEAM_VERIFICATION,
+                        },
+                    )
+                )
+
+        all_versions = [r.version for r in candidates]
+        filtered: list[FetchedReport] = []
+        for report in candidates:
+            if not version_matches(report.version, app.versions, all_candidate_versions=all_versions):
+                continue
+            if not build_matches(report.build, app.builds):
+                continue
+            filtered.append(report)
+
+        filtered.sort(
+            key=lambda r: (
+                r.crash_date is not None,
+                r.crash_date or datetime.min.replace(tzinfo=timezone.utc),
+            ),
+            reverse=True,
+        )
+        result.unparsed_date_count = sum(1 for r in filtered if r.date_unparsed)
+        result.reports = filtered
+        return result

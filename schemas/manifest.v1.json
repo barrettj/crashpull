@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/crashpull/schemas/manifest.v1.json",
+  "title": "crashpull manifest v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generated_at",
+    "output_dir",
+    "sources",
+    "coverage",
+    "symbolication",
+    "apps",
+    "reports"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "generated_at": { "type": "string" },
+    "output_dir": { "type": "string" },
+    "sources": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "freshness_per_source",
+        "window_requested",
+        "window_exposed_by_apple",
+        "channels_covered",
+        "unparsed_date_count",
+        "known_exclusions",
+        "team_verification"
+      ],
+      "properties": {
+        "freshness_per_source": { "type": "object" },
+        "window_requested": { "type": "object" },
+        "window_exposed_by_apple": { "type": "object" },
+        "channels_covered": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "unparsed_date_count": { "type": "integer", "minimum": 0 },
+        "known_exclusions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "team_verification": { "type": "object" }
+      }
+    },
+    "symbolication": {
+      "type": "object",
+      "required": ["counts", "missing_dsyms"],
+      "properties": {
+        "counts": { "type": "object" },
+        "missing_dsyms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["image", "uuid", "arch"],
+            "properties": {
+              "image": { "type": "string" },
+              "uuid": { "type": "string" },
+              "arch": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "bundle_id", "platform", "status", "report_count", "errors"],
+        "properties": {
+          "id": { "type": "string" },
+          "bundle_id": { "type": "string" },
+          "platform": { "type": "string" },
+          "status": { "type": "string" },
+          "report_count": { "type": "integer", "minimum": 0 },
+          "errors": { "type": "array" }
+        }
+      }
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "app_id",
+          "bundle_id",
+          "source",
+          "channel",
+          "incident_id",
+          "version",
+          "build",
+          "crash_date",
+          "format",
+          "path",
+          "meta_path",
+          "symbolication_status",
+          "system_frames_symbolicated",
+          "missing_dsyms",
+          "crash_shape"
+        ],
+        "properties": {
+          "app_id": { "type": "string" },
+          "bundle_id": { "type": "string" },
+          "source": { "type": "string" },
+          "channel": { "type": "string" },
+          "incident_id": { "type": "string" },
+          "version": { "type": "string" },
+          "build": { "type": "string" },
+          "crash_date": { "type": ["string", "null"] },
+          "format": { "type": "string", "enum": ["crash", "ips"] },
+          "path": { "type": "string" },
+          "meta_path": { "type": "string" },
+          "symbolication_status": {
+            "type": "string",
+            "enum": [
+              "apple_symbolicated",
+              "locally_symbolicated",
+              "partial",
+              "unsymbolicated_missing_dsym",
+              "unsymbolicated_unsupported_host"
+            ]
+          },
+          "system_frames_symbolicated": { "type": "boolean" },
+          "missing_dsyms": { "type": "array" },
+          "crash_shape": { "type": "string" }
+        }
+      }
+    }
+  }
+}
