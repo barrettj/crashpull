@@ -12,7 +12,7 @@ from tests.helpers import run_cli
 
 class TestOrganizerFilters(unittest.TestCase):
     def test_fetch_exports_one_incident_from_multiple_filter_views(self) -> None:
-        """Intent: the Organizer cache repair must count one crash across filter views."""
+        """Intent: Organizer cache reading counts one crash across filter views."""
         # Header excerpt: https://developer.apple.com/documentation/xcode/examining-the-fields-in-a-crash-report
         crash = (
             "Incident Identifier: 6156848E-344E-4D9E-84E0-87AFD0D0AE7B\n"

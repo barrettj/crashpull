@@ -242,7 +242,7 @@ class AscTestFlightAdapter:
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
-                "User-Agent": "crashpull/0.1.0",
+                "User-Agent": "crashpull/0.1.1",
             },
             method="GET",
         )
