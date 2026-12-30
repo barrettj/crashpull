@@ -4,7 +4,7 @@
 
 ## What it supports
 
-- **Xcode Organizer cache (`organizer-cache`)**: Reads `~/Library/Developer/Xcode/Products/<bundle_id>/Crashes/` (`ListablePoints.json`, `Points/*.xccrashpoint`, `DistributionInfo.json`, `Logs/*.crash`, `Logs/*.ips`, and `LocallySymbolicated/`) on macOS.
+- **Xcode Organizer cache (`organizer-cache`)**: Reads `~/Library/Developer/Xcode/Products/<bundle_id>/Crashes/` on macOS. Reads `.crash` and `.ips` reports nested under each crash point’s `Filters/` and in the older `Logs/` and `LocallySymbolicated/` folders.
 - **App Store Connect TestFlight feedback API (`asc-testflight`)**: Queries `GET /v1/apps/{id}/betaFeedbackCrashSubmissions` and `betaCrashLogs` using `.p8` ES256 JWT credentials supplied via environment variables or an owner-only key file. Tester `email` and `comment` PII are stripped by default.
 - **UUID+arch-verified local symbolication**: Matches local `.dSYM` bundles via `xcrun dwarfdump --uuid` and resolves raw frames via `xcrun atos`, never guessing mismatched UUIDs, and records exact per-report `symbolication_status` and `missing_dsyms`.
 - **Safe noninteractive agentic contract**: Strict single-object JSON output on stdout (`--json`), logs on stderr only, zero stdin prompts, symlink/path-escape rejection, per-output-dir lockfile, atomic `.staging-<run-id>` promotion, and 9 distinct exit codes.

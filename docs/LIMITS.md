@@ -4,7 +4,8 @@
 
 ## 1. Xcode Organizer Cache (`organizer-cache`)
 
-- **Path**: `~/Library/Developer/Xcode/Products/<bundle_id>/Crashes/` (`ListablePoints.json`, `Points/*.xccrashpoint`, `DistributionInfo.json`, `Logs/*.crash`, `Logs/*.ips`, `LocallySymbolicated/`).
+- **Path**: `~/Library/Developer/Xcode/Products/<bundle_id>/Crashes/` (`ListablePoints.json`, `Points/*.xccrashpoint`, `DistributionInfo.json`). Reads `.crash` and `.ips` files beneath `Filters/` or directly in `Logs/` and `LocallySymbolicated/` at each crash point.
+- **Counts**: The same incident can appear in several cache views. `crashpull` counts it once, preferring a copy from `LocallySymbolicated/` when present.
 - **Coverage**: Only proven local source for App Store production `.crash`/`.ips` logs (alongside TestFlight crash points synced by Xcode).
 - **Windows**: Xcode Organizer exposes `last14Days` and `last365Days` periods; `crashpull` applies arbitrary version, build, and timeframe filters locally from crash headers (including build-first `Version: <build> (<marketing>)` lines) and `DistributionInfo.json`.
 - **Freshness**: `crashpull` reads the cache on disk without launching, refreshing, or controlling Xcode. `manifest.json` records `ListablePoints.json`'s `refreshDate` so users and agents know how fresh the cache is.

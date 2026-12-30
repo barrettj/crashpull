@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -113,6 +114,36 @@ def _read_json_if_exists(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _iter_log_paths(point_dir: Path) -> Iterator[Path]:
+    try:
+        for name in ("Logs", "LocallySymbolicated"):
+            directory = point_dir / name
+            if directory.is_dir():
+                for path in sorted(directory.iterdir()):
+                    if path.suffix.lower() in (".crash", ".ips") and path.is_file():
+                        yield path
+
+        filters = point_dir / "Filters"
+        # Filter views can be nested, but links must not widen the cache scan.
+        if not point_dir.is_symlink() and not filters.is_symlink() and filters.is_dir():
+            for directory, dirs, files in os.walk(filters, onerror=_raise_walk_error):
+                dirs.sort()
+                for name in sorted(files):
+                    path = Path(directory) / name
+                    if path.suffix.lower() in (".crash", ".ips") and not path.is_symlink() and path.is_file():
+                        yield path
+    except PermissionError as exc:
+        raise CrashpullError(
+            ExitCode.PERMISSION_DENIED,
+            f"Permission denied listing crash logs in {point_dir}",
+            next_action="Grant read permission to the Organizer crash point directory.",
+        ) from exc
+
+
 class OrganizerCacheAdapter:
     name = "organizer-cache"
 
@@ -161,7 +192,7 @@ class OrganizerCacheAdapter:
             return result
 
         # First pass: collect candidate reports before applying latest-major version filtering.
-        candidates: list[FetchedReport] = []
+        candidates: dict[tuple[str, str], tuple[bool, FetchedReport]] = {}
         try:
             point_dirs = sorted(p for p in points_dir.iterdir() if p.name.endswith(".xccrashpoint"))
         except PermissionError as exc:
@@ -189,24 +220,7 @@ class OrganizerCacheAdapter:
             if channel not in app.channels:
                 continue
 
-            log_files: dict[str, Path] = {}
-            for subdir_name in ("Logs", "LocallySymbolicated"):
-                sub = point_dir / subdir_name
-                if not sub.is_dir():
-                    continue
-                try:
-                    entries = sorted(sub.iterdir())
-                except PermissionError as exc:
-                    raise CrashpullError(
-                        ExitCode.PERMISSION_DENIED,
-                        f"Permission denied listing {sub}",
-                        next_action="Grant read permission to the Organizer crash point directory.",
-                    ) from exc
-                for candidate in entries:
-                    if candidate.is_file() and candidate.suffix.lower() in (".crash", ".ips"):
-                        log_files[candidate.stem] = candidate
-
-            for log_path in log_files.values():
+            for log_path in _iter_log_paths(point_dir):
                 if deadline is not None and time.monotonic() > deadline:
                     raise CrashpullError(
                         ExitCode.TIMEOUT,
@@ -239,46 +253,48 @@ class OrganizerCacheAdapter:
                     parsed.build
                     or str(dist_info.get("build") or point_info.get("build") or "unknown")
                 )
-                incident_id = (
-                    parsed.incident_id
-                    or log_path.stem
-                    or hashlib.sha256(raw_bytes).hexdigest()[:12]
-                )
-
                 if not (parsed.date_unparsed or parsed.crash_date is None):
                     if since is not None and parsed.crash_date < since:
                         continue
                     if until is not None and parsed.crash_date > until:
                         continue
 
-                candidates.append(
-                    FetchedReport(
-                        app_id=app.id,
-                        bundle_id=app.bundle_id,
-                        platform=app.platform,
-                        source=self.name,
-                        channel=channel,
-                        incident_id=incident_id,
-                        version=version,
-                        build=build,
-                        crash_date=parsed.crash_date,
-                        date_unparsed=parsed.date_unparsed,
-                        report_format=parsed.report_format,
-                        raw_content=raw_text,
-                        os_version=parsed.os_version,
-                        exception_type=parsed.exception_type,
-                        crash_shape=parsed.crash_shape,
-                        source_metadata={
-                            "point_name": point_dir.name,
-                            "origin_file": log_path.name,
-                            "team_verification": ORGANIZER_TEAM_VERIFICATION,
-                        },
-                    )
+                # Copies of an incident can occur under different names in different views.
+                if parsed.incident_id:
+                    key = ("incident", parsed.incident_id.casefold())
+                else:
+                    key = ("content", hashlib.sha256(raw_bytes).hexdigest())
+                is_local = "LocallySymbolicated" in log_path.relative_to(point_dir).parts[:-1]
+                previous = candidates.get(key)
+                if previous is not None and (previous[0] or not is_local):
+                    continue
+
+                candidates[key] = is_local, FetchedReport(
+                    app_id=app.id,
+                    bundle_id=app.bundle_id,
+                    platform=app.platform,
+                    source=self.name,
+                    channel=channel,
+                    incident_id=parsed.incident_id or log_path.stem,
+                    version=version,
+                    build=build,
+                    crash_date=parsed.crash_date,
+                    date_unparsed=parsed.date_unparsed,
+                    report_format=parsed.report_format,
+                    raw_content=raw_text,
+                    os_version=parsed.os_version,
+                    exception_type=parsed.exception_type,
+                    crash_shape=parsed.crash_shape,
+                    source_metadata={
+                        "point_name": point_dir.name,
+                        "origin_file": log_path.name,
+                        "team_verification": ORGANIZER_TEAM_VERIFICATION,
+                    },
                 )
 
-        all_versions = [r.version for r in candidates]
+        all_versions = [report.version for _, report in candidates.values()]
         filtered: list[FetchedReport] = []
-        for report in candidates:
+        for _, report in candidates.values():
             if not version_matches(report.version, app.versions, all_candidate_versions=all_versions):
                 continue
             if not build_matches(report.build, app.builds):
