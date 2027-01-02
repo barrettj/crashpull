@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import socket
 import stat
 import time
 import urllib.error
@@ -15,12 +16,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from crashpull import __version__
 from crashpull.config import build_matches, parse_iso_datetime, version_matches
 from crashpull.exit_codes import CrashpullError, ExitCode
 from crashpull.models import AppConfig, CrashpullConfig, FetchedReport, SourceFetchResult
 from crashpull.parser import parse_crash_content
 
 DEFAULT_ASC_BASE_URL = "https://api.appstoreconnect.apple.com"
+# Before Python 3.10, socket.timeout was distinct from TimeoutError.
+_HTTP_TIMEOUT_ERRORS = (TimeoutError, socket.timeout)
 ASC_PLATFORM_MAP = {
     "iOS": "IOS",
     "macOS": "MAC_OS",
@@ -242,7 +246,7 @@ class AscTestFlightAdapter:
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
-                "User-Agent": "crashpull/0.1.1",
+                "User-Agent": f"crashpull/{__version__}",
             },
             method="GET",
         )
@@ -287,7 +291,7 @@ class AscTestFlightAdapter:
                 retryable=exc.code >= 500,
                 next_action="Check App Store Connect API status and app ID, then retry.",
             ) from exc
-        except TimeoutError as exc:
+        except _HTTP_TIMEOUT_ERRORS as exc:
             raise CrashpullError(
                 ExitCode.TIMEOUT,
                 "App Store Connect API request timed out.",
@@ -295,7 +299,7 @@ class AscTestFlightAdapter:
                 next_action="Increase limits.timeout_seconds or retry.",
             ) from exc
         except urllib.error.URLError as exc:
-            if isinstance(exc.reason, TimeoutError):
+            if isinstance(exc.reason, _HTTP_TIMEOUT_ERRORS):
                 raise CrashpullError(
                     ExitCode.TIMEOUT,
                     "App Store Connect API request timed out.",

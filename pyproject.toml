@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crashpull"
-version = "0.1.1"
+dynamic = ["version"]
 description = "Agent-ready CLI to collect and locally symbolicate Apple crash reports from Xcode Organizer cache and App Store Connect TestFlight feedback."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -34,6 +34,9 @@ asc = ["cryptography>=41.0"]
 
 [project.scripts]
 crashpull = "crashpull.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "crashpull.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
