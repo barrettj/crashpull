@@ -3,11 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
+from crashpull.models import AppConfig, CrashpullConfig
+from crashpull.sources import organizer_cache
 from tests.helpers import run_cli
+
+
+def _fetch_incidents(products: Path, bundle_id: str) -> set[str]:
+    app = AppConfig(id="demo", bundle_id=bundle_id, platform="iOS", versions="all")
+    config = CrashpullConfig(schema_version=1, output_dir="", sources=("organizer-cache",), apps=(app,))
+    result = organizer_cache.OrganizerCacheAdapter(products).fetch(app, config, since=None, until=None)
+    return {report.incident_id for report in result.reports}
+
+
+def _write_crash(path: Path, incident: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"Incident Identifier: {incident}\n", encoding="utf-8")
 
 
 class TestOrganizerFilters(unittest.TestCase):
@@ -135,3 +153,45 @@ class TestOrganizerFilters(unittest.TestCase):
                         [(r["incident_id"], r["channel"], r["version"], r["build"]) for r in manifest["reports"]],
                         expected,
                     )
+
+    def test_fetch_does_not_follow_links_at_the_point_root(self) -> None:
+        bundle_id = "com.example.DemoApp"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            products = home / "Products"
+            points = products / bundle_id / "Crashes/Points"
+            outside = home / "Outside"
+            _write_crash(outside / "linked-file.crash", "LINKED_FILE")
+            _write_crash(outside / "Folder/linked-folder.crash", "LINKED_FOLDER")
+            _write_crash(outside / "Point.xccrashpoint/Logs/linked-point.crash", "LINKED_POINT")
+
+            point = points / "Real.xccrashpoint"
+            _write_crash(point / "Logs/real.crash", "REAL")
+            os.symlink(outside / "linked-file.crash", point / "Logs/linked-file.crash")
+            os.symlink(outside / "Folder", point / "LocallySymbolicated")
+            os.symlink(outside / "Point.xccrashpoint", points / "Linked.xccrashpoint")
+
+            self.assertEqual(_fetch_incidents(products, bundle_id), {"REAL"})
+
+    def test_fetch_skips_folders_and_reports_removed_while_reading(self) -> None:
+        bundle_id = "com.example.DemoApp"
+        with tempfile.TemporaryDirectory() as tmp:
+            products = Path(tmp) / "Products"
+            filters = products / bundle_id / "Crashes/Points/Demo.xccrashpoint/Filters"
+            _write_crash(filters / "A/Logs/a.crash", "A")
+            _write_crash(filters / "A/Logs/gone.crash", "GONE")
+            _write_crash(filters / "B/Logs/b.crash", "B")
+            _write_crash(filters / "C/Logs/c.crash", "C")
+            real_iter_log_paths = organizer_cache._iter_log_paths
+
+            def iter_while_cache_changes(point_dir: Path) -> Iterator[Path]:
+                # Remove a view the walk has listed but not entered, and a report after its listing.
+                for path in real_iter_log_paths(point_dir):
+                    if path.name == "a.crash":
+                        shutil.rmtree(filters / "B")
+                    if path.name == "gone.crash":
+                        path.unlink()
+                    yield path
+
+            with mock.patch.object(organizer_cache, "_iter_log_paths", iter_while_cache_changes):
+                self.assertEqual(_fetch_incidents(products, bundle_id), {"A", "C"})

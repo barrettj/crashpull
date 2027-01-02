@@ -5,15 +5,18 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
+from crashpull import __version__
 from crashpull.exit_codes import CrashpullError, ExitCode
-from crashpull.sources.asc_testflight import AscCredentials, build_es256_jwt
+from crashpull.sources.asc_testflight import AscCredentials, AscTestFlightAdapter, build_es256_jwt
 from tests.helpers import (
     SRC_DIR,
     assert_manifest_schema,
@@ -130,6 +133,22 @@ class TestAscTestFlight(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+
+    def test_user_agent_names_the_package_version_without_repeating_it(self) -> None:
+        base_url = "https://api.appstoreconnect.apple.com"
+        with mock.patch("urllib.request.urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b"{}"
+            AscTestFlightAdapter(base_url=base_url)._http_get_json(f"{base_url}/v1/apps", "token", 5.0)
+        self.assertEqual(urlopen.call_args.args[0].get_header("User-agent"), f"crashpull/{__version__}")
+
+        version_text = re.compile(rf"(?<![\d.]){re.escape(__version__)}(?![\d.])")
+        package = SRC_DIR / "crashpull"
+        repeats = [
+            str(path.relative_to(package))
+            for path in sorted(package.rglob("*.py"))
+            if path != package / "__init__.py" and version_text.search(path.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(repeats, [])
 
     def test_world_readable_key_file_is_rejected_with_exit_3(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

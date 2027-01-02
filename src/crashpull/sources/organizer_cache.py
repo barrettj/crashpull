@@ -145,34 +145,49 @@ def _metadata_for_log(
     return metadata
 
 
-def _raise_walk_error(error: OSError) -> None:
-    raise error
+# Xcode can replace cache folders and reports while they are being read.
+_REMOVED_ERRORS = (FileNotFoundError, NotADirectoryError)
+
+
+def _raise_unless_removed(error: OSError) -> None:
+    if not isinstance(error, _REMOVED_ERRORS):
+        raise error
+
+
+def _sorted_entries(directory: Path) -> list[Path]:
+    try:
+        return sorted(directory.iterdir())
+    except _REMOVED_ERRORS:
+        return []
+
+
+def _is_report_file(path: Path) -> bool:
+    return path.suffix.lower() in (".crash", ".ips") and not path.is_symlink() and path.is_file()
 
 
 def _iter_log_paths(point_dir: Path) -> Iterator[Path]:
+    # Links must not widen the scan beyond the cache.
+    if point_dir.is_symlink():
+        return
     try:
         for name in _POINT_LOG_FOLDERS:
             directory = point_dir / name
-            if directory.is_dir():
-                for path in sorted(directory.iterdir()):
-                    if path.suffix.lower() in (".crash", ".ips") and path.is_file():
-                        yield path
+            if not directory.is_symlink() and directory.is_dir():
+                yield from (path for path in _sorted_entries(directory) if _is_report_file(path))
 
-        # Nested views can have arbitrary folder names, but links must not widen the scan.
-        if point_dir.is_symlink():
-            return
+        # Nested views can have arbitrary folder names.
         roots = [point_dir / "Filters"]
         legacy = point_dir / "DistributionInfos"
         if not legacy.is_symlink() and legacy.is_dir():
-            roots.extend(view / "Logs" for view in sorted(legacy.iterdir()) if not view.is_symlink())
+            roots.extend(view / "Logs" for view in _sorted_entries(legacy) if not view.is_symlink())
         for root in roots:
             if root.is_symlink() or not root.is_dir():
                 continue
-            for directory, dirs, files in os.walk(root, onerror=_raise_walk_error):
+            for directory, dirs, files in os.walk(root, onerror=_raise_unless_removed):
                 dirs.sort()
                 for name in sorted(files):
                     path = Path(directory) / name
-                    if path.suffix.lower() in (".crash", ".ips") and not path.is_symlink() and path.is_file():
+                    if _is_report_file(path):
                         yield path
     except PermissionError as exc:
         raise CrashpullError(
@@ -261,6 +276,8 @@ class OrganizerCacheAdapter:
                     continue
                 try:
                     raw_bytes = log_path.read_bytes()
+                except _REMOVED_ERRORS:
+                    continue
                 except PermissionError as exc:
                     raise CrashpullError(
                         ExitCode.PERMISSION_DENIED,

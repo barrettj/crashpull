@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from crashpull import __version__
 from crashpull.config import build_matches, parse_iso_datetime, version_matches
 from crashpull.exit_codes import CrashpullError, ExitCode
 from crashpull.models import AppConfig, CrashpullConfig, FetchedReport, SourceFetchResult
@@ -242,7 +243,7 @@ class AscTestFlightAdapter:
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
-                "User-Agent": "crashpull/0.1.1",
+                "User-Agent": f"crashpull/{__version__}",
             },
             method="GET",
         )

@@ -4,7 +4,7 @@
 
 ## 1. Xcode Organizer Cache (`organizer-cache`)
 
-- **Path**: `~/Library/Developer/Xcode/Products/<bundle_id>/Crashes/` (`ListablePoints.json`, `Points/*.xccrashpoint`, `DistributionInfo.json`). Reads `.crash` and `.ips` files beneath `Filters/` and the older `DistributionInfos/<distribution>/Logs/` layout, or directly in `Logs/` and `LocallySymbolicated/` at the point root.
+- **Path**: `~/Library/Developer/Xcode/Products/<bundle_id>/Crashes/` (`ListablePoints.json`, `Points/*.xccrashpoint`, `DistributionInfo.json`). Reads `.crash` and `.ips` files beneath `Filters/` and the older `DistributionInfos/<distribution>/Logs/` layout, or directly in `Logs/` and `LocallySymbolicated/` at the point root. Linked crash points, folders, and report files are skipped, as are folders and reports that disappear while `crashpull` reads them.
 - **Counts**: The same incident can appear in several cache views. `crashpull` counts it once, preferring a copy from `LocallySymbolicated/` when present.
 - **Coverage**: Only proven local source for App Store production `.crash`/`.ips` logs (alongside TestFlight crash points synced by Xcode).
 - **Windows**: Xcode Organizer exposes `last14Days` and `last365Days` periods; `crashpull` applies arbitrary version, build, and timeframe filters locally from crash headers (including build-first `Version: <build> (<marketing>)` lines) and nearby `DistributionInfo.json` and `PointInfo.json` files. Nested metadata takes precedence over point-root metadata; crash headers still take precedence for version and build.
