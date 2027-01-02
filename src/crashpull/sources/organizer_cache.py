@@ -17,6 +17,7 @@ from crashpull.models import AppConfig, CrashpullConfig, FetchedReport, SourceFe
 from crashpull.parser import parse_crash_content
 
 APPLE_COCOA_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
+_POINT_LOG_FOLDERS = ("Logs", "LocallySymbolicated")
 ORGANIZER_TEAM_VERIFICATION = "unverified_not_exposed_in_organizer_ui"
 ORGANIZER_KNOWN_EXCLUSIONS = [
     "Devices whose users did not opt in to sharing crash diagnostics with developers.",
@@ -105,7 +106,7 @@ def _normalize_channel(raw: Any) -> str:
 
 
 def _read_json_if_exists(path: Path) -> dict[str, Any]:
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -114,23 +115,60 @@ def _read_json_if_exists(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _read_report_metadata(directory: Path) -> dict[str, str]:
+    point_info = _read_json_if_exists(directory / "PointInfo.json")
+    dist_info = _read_json_if_exists(directory / "DistributionInfo.json")
+    metadata: dict[str, str] = {}
+    distribution = dist_info.get("distribution") or dist_info.get("channel") or point_info.get("distribution")
+    if distribution:
+        metadata["channel"] = _normalize_channel(distribution)
+    elif dist_info.get("isBeta") is not None:
+        metadata["channel"] = "testflight" if dist_info["isBeta"] else "appstore"
+    for field in ("version", "build"):
+        value = dist_info.get(field) or point_info.get(field)
+        if value:
+            metadata[field] = str(value)
+    return metadata
+
+
+def _metadata_for_log(
+    point_dir: Path, log_path: Path, by_directory: dict[Path, dict[str, str]]
+) -> dict[str, str]:
+    relative = log_path.relative_to(point_dir)
+    parents = (Path("."),) if relative.parts[0] in _POINT_LOG_FOLDERS else reversed(relative.parents)
+    metadata: dict[str, str] = {}
+    for parent in parents:
+        directory = point_dir / parent
+        if directory not in by_directory:
+            by_directory[directory] = metadata | _read_report_metadata(directory)
+        metadata = by_directory[directory]
+    return metadata
+
+
 def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
 def _iter_log_paths(point_dir: Path) -> Iterator[Path]:
     try:
-        for name in ("Logs", "LocallySymbolicated"):
+        for name in _POINT_LOG_FOLDERS:
             directory = point_dir / name
             if directory.is_dir():
                 for path in sorted(directory.iterdir()):
                     if path.suffix.lower() in (".crash", ".ips") and path.is_file():
                         yield path
 
-        filters = point_dir / "Filters"
-        # Filter views can be nested, but links must not widen the cache scan.
-        if not point_dir.is_symlink() and not filters.is_symlink() and filters.is_dir():
-            for directory, dirs, files in os.walk(filters, onerror=_raise_walk_error):
+        # Nested views can have arbitrary folder names, but links must not widen the scan.
+        if point_dir.is_symlink():
+            return
+        roots = [point_dir / "Filters"]
+        legacy = point_dir / "DistributionInfos"
+        if not legacy.is_symlink() and legacy.is_dir():
+            roots.extend(view / "Logs" for view in sorted(legacy.iterdir()) if not view.is_symlink())
+        for root in roots:
+            if root.is_symlink() or not root.is_dir():
+                continue
+            for directory, dirs, files in os.walk(root, onerror=_raise_walk_error):
                 dirs.sort()
                 for name in sorted(files):
                     path = Path(directory) / name
@@ -209,17 +247,7 @@ class OrganizerCacheAdapter:
                     retryable=True,
                     next_action="Increase limits.timeout_seconds or narrow app/version filters.",
                 )
-            point_info = _read_json_if_exists(point_dir / "PointInfo.json")
-            dist_info = _read_json_if_exists(point_dir / "DistributionInfo.json")
-            channel = _normalize_channel(
-                dist_info.get("distribution")
-                or dist_info.get("channel")
-                or point_info.get("distribution")
-                or ("testflight" if dist_info.get("isBeta") else "appstore")
-            )
-            if channel not in app.channels:
-                continue
-
+            metadata_by_directory: dict[Path, dict[str, str]] = {}
             for log_path in _iter_log_paths(point_dir):
                 if deadline is not None and time.monotonic() > deadline:
                     raise CrashpullError(
@@ -227,6 +255,10 @@ class OrganizerCacheAdapter:
                         "Timed out while parsing crash logs.",
                         retryable=True,
                     )
+                metadata = _metadata_for_log(point_dir, log_path, metadata_by_directory)
+                channel = metadata.get("channel", "appstore")
+                if channel not in app.channels:
+                    continue
                 try:
                     raw_bytes = log_path.read_bytes()
                 except PermissionError as exc:
@@ -245,14 +277,8 @@ class OrganizerCacheAdapter:
                 fmt_hint = "ips" if log_path.suffix.lower() == ".ips" else "crash"
                 parsed = parse_crash_content(raw_text, format_hint=fmt_hint)
 
-                version = (
-                    parsed.version
-                    or str(dist_info.get("version") or point_info.get("version") or "unknown")
-                )
-                build = (
-                    parsed.build
-                    or str(dist_info.get("build") or point_info.get("build") or "unknown")
-                )
+                version = parsed.version or metadata.get("version", "unknown")
+                build = parsed.build or metadata.get("build", "unknown")
                 if not (parsed.date_unparsed or parsed.crash_date is None):
                     if since is not None and parsed.crash_date < since:
                         continue
